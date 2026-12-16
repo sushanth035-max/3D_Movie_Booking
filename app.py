@@ -1,6 +1,7 @@
 import os
+from pathlib import Path
+import re
 import secrets
-import sqlite3
 from datetime import datetime
 from flask import (
     Flask,
@@ -13,21 +14,51 @@ from flask import (
     session,
     url_for,
 )
+from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from database import (
-    BASE_DIR,
+    DuplicateUserError,
+    SeatAlreadyBookedError,
     build_seat_layout,
     build_seat_lookup,
-    get_db_connection,
-    init_db,
+    count_showtimes,
+    create_booking_with_seats,
+    create_user,
+    get_booked_seat_codes,
+    get_booking_details,
+    get_enriched_showtime,
+    get_showtime,
+    get_user_by_email,
+    list_movies,
+    list_showtimes,
+    list_theatres,
+    list_user_bookings,
 )
+from notifications import send_booking_confirmation_email
+
+BASE_DIR = Path(__file__).resolve().parent
+
+
+def _resolve_secret_key() -> str:
+    """Return FLASK_SECRET_KEY; require it in production and use an ephemeral key in dev."""
+    secret = os.environ.get("FLASK_SECRET_KEY", "").strip()
+    if secret:
+        return secret
+    env_mode = (
+        os.environ.get("APP_ENV")
+        or os.environ.get("FLASK_ENV")
+        or os.environ.get("ENV")
+        or ""
+    ).strip().lower()
+    if env_mode in {"prod", "production"}:
+        raise RuntimeError("FLASK_SECRET_KEY environment variable must be set in production.")
+    return secrets.token_hex(32)
+
 
 app = Flask(__name__)
-app.secret_key = os.environ.get("FLASK_SECRET_KEY") or secrets.token_hex(32)
-
-# Initialize database schema and seed data on startup
-init_db()
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
+app.secret_key = _resolve_secret_key()
 
 CONVENIENCE_FEE_PER_SEAT = 0.00
 MAX_SEATS_PER_BOOKING = 8
@@ -61,57 +92,38 @@ def serve_model(filename):
     return send_from_directory(models_dir, filename, mimetype=mimetype)
 
 
+@app.route("/health")
+def health():
+    """Lightweight health check endpoint for EC2 load balancer / Nginx."""
+    return jsonify({"status": "ok", "service": "tick-booking"}), 200
+
+
 @app.route("/")
 def index():
-    """Landing page showcasing featured movies, 3D theatre preview, and quick showtimes."""
-    conn = get_db_connection()
-    try:
-        featured_movies = conn.execute(
-            """
-            SELECT m.*,
-                   COALESCE((
-                       SELECT t.name
-                       FROM showtimes s
-                       JOIN theatres t ON t.id = s.theatre_id
-                       WHERE s.movie_id = m.id
-                       ORDER BY s.id ASC
-                       LIMIT 1
-                   ), '') AS theatre_name
-            FROM movies m
-            WHERE m.is_featured = 1
-            ORDER BY m.id ASC
-            """
-        ).fetchall()
-        all_movies = conn.execute(
-            """
-            SELECT m.*,
-                   COALESCE((
-                       SELECT t.name
-                       FROM showtimes s
-                       JOIN theatres t ON t.id = s.theatre_id
-                       WHERE s.movie_id = m.id
-                       ORDER BY s.id ASC
-                       LIMIT 1
-                   ), '') AS theatre_name
-            FROM movies m
-            ORDER BY m.id ASC
-            """
-        ).fetchall()
-        theatres = conn.execute("SELECT * FROM theatres ORDER BY id ASC").fetchall()
-        total_shows = conn.execute("SELECT COUNT(*) FROM showtimes").fetchone()[0]
-        showtimes = conn.execute(
-            """
-            SELECT s.*, m.title AS movie_title, m.format AS movie_format, m.poster_url, m.backdrop_url,
-                   t.name AS theatre_name, t.screen_name
-            FROM showtimes s
-            JOIN movies m ON m.id = s.movie_id
-            JOIN theatres t ON t.id = s.theatre_id
-            ORDER BY t.id ASC, s.id ASC
-            LIMIT 8
-            """
-        ).fetchall()
-    finally:
-        conn.close()
+    """Landing page showcasing featured movies, 3D theatre preview, and show counts."""
+    all_movies = list_movies(include_theatre_name=True)
+    featured_movies = [m for m in all_movies if int(m.get("is_featured", 0)) == 1]
+    theatres = list_theatres()
+    total_shows = count_showtimes()
+
+    movies_by_id = {int(m["id"]): m for m in all_movies}
+    theatres_by_id = {int(t["id"]): t for t in theatres}
+    raw_showtimes = list_showtimes()[:8]
+    showtimes = []
+    for st in raw_showtimes:
+        mv = movies_by_id.get(int(st["movie_id"]), {})
+        th = theatres_by_id.get(int(st["theatre_id"]), {})
+        showtimes.append(
+            {
+                **st,
+                "movie_title": mv.get("title", ""),
+                "movie_format": mv.get("format", ""),
+                "poster_url": mv.get("poster_url", ""),
+                "backdrop_url": mv.get("backdrop_url", ""),
+                "theatre_name": th.get("name", ""),
+                "screen_name": th.get("screen_name", ""),
+            }
+        )
 
     return render_template(
         "index.html",
@@ -139,14 +151,7 @@ def login():
             flash("Please enter both email and password.", "error")
             return render_template("login.html", next_url=next_url, email=email)
 
-        conn = get_db_connection()
-        try:
-            user = conn.execute(
-                "SELECT * FROM users WHERE email = ?", (email,)
-            ).fetchone()
-        finally:
-            conn.close()
-
+        user = get_user_by_email(email)
         if not user or not check_password_hash(user["password_hash"], password):
             flash("Invalid email or password. Please try again.", "error")
             return render_template("login.html", next_url=next_url, email=email)
@@ -193,29 +198,17 @@ def register():
                 "register.html", full_name=full_name, email=email
             )
 
-        conn = get_db_connection()
         try:
-            existing = conn.execute(
-                "SELECT id FROM users WHERE email = ?", (email,)
-            ).fetchone()
-            if existing:
-                flash("An account with this email already exists.", "error")
-                return render_template(
-                    "register.html", full_name=full_name, email=email
-                )
-
-            cur = conn.execute(
-                "INSERT INTO users (full_name, email, password_hash) VALUES (?, ?, ?)",
-                (full_name, email, generate_password_hash(password)),
+            user = create_user(full_name, email, generate_password_hash(password))
+        except DuplicateUserError:
+            flash("An account with this email already exists.", "error")
+            return render_template(
+                "register.html", full_name=full_name, email=email
             )
-            conn.commit()
-            user_id = cur.lastrowid
-        finally:
-            conn.close()
 
-        session["user_id"] = user_id
-        session["user_name"] = full_name
-        session["user_email"] = email
+        session["user_id"] = user["id"]
+        session["user_name"] = user["full_name"]
+        session["user_email"] = user["email"]
         flash("Account created! You are now signed in.", "success")
         return redirect(url_for("movies"))
 
@@ -241,23 +234,20 @@ def movies(movie_id=None):
     selected_format = request.args.get("format", "").strip()
     search_query = request.args.get("q", "").strip().lower()
 
-    conn = get_db_connection()
-    try:
-        all_movies = conn.execute("SELECT * FROM movies ORDER BY id ASC").fetchall()
-        showtimes_rows = conn.execute(
-            """
-            SELECT s.*, t.name AS theatre_name, t.screen_name, t.location
-            FROM showtimes s
-            JOIN theatres t ON t.id = s.theatre_id
-            ORDER BY s.id ASC
-            """
-        ).fetchall()
-    finally:
-        conn.close()
+    all_movies = list_movies()
+    theatres_by_id = {int(t["id"]): t for t in list_theatres()}
+    showtimes_rows = list_showtimes(movie_id=selected_movie_id)
 
     showtimes_by_movie = {}
     for st in showtimes_rows:
-        showtimes_by_movie.setdefault(st["movie_id"], []).append(dict(st))
+        th = theatres_by_id.get(int(st["theatre_id"]), {})
+        enriched_st = {
+            **st,
+            "theatre_name": th.get("name", ""),
+            "screen_name": th.get("screen_name", ""),
+            "location": th.get("location", ""),
+        }
+        showtimes_by_movie.setdefault(int(st["movie_id"]), []).append(enriched_st)
 
     genres = sorted({m["genre"].split("/")[0].strip() for m in all_movies})
     formats = sorted({m["format"] for m in all_movies})
@@ -265,7 +255,7 @@ def movies(movie_id=None):
     filtered_movies = []
     for m in all_movies:
         if selected_movie_id is not None:
-            if m["id"] != selected_movie_id:
+            if int(m["id"]) != selected_movie_id:
                 continue
         else:
             if selected_genre and selected_genre.lower() not in m["genre"].lower():
@@ -279,7 +269,7 @@ def movies(movie_id=None):
             ):
                 continue
         movie_dict = dict(m)
-        movie_dict["showtimes"] = showtimes_by_movie.get(m["id"], [])
+        movie_dict["showtimes"] = showtimes_by_movie.get(int(m["id"]), [])
         filtered_movies.append(movie_dict)
 
     is_single_movie = selected_movie_id is not None and len(filtered_movies) == 1
@@ -300,34 +290,36 @@ def movies(movie_id=None):
 @app.route("/theatre/<int:theatre_id>")
 def theatre(theatre_id=None):
     """Interactive 3D auditorium explorer with seat-POV preview and showtime links."""
-    conn = get_db_connection()
-    try:
-        theatres = conn.execute("SELECT * FROM theatres ORDER BY id ASC").fetchall()
-        if not theatres:
-            flash("No theatres configured.", "error")
-            return redirect(url_for("index"))
+    theatres = list_theatres()
+    if not theatres:
+        flash("No theatres configured.", "error")
+        return redirect(url_for("index"))
 
-        active_theatre = None
-        if theatre_id is not None:
-            active_theatre = next(
-                (t for t in theatres if t["id"] == theatre_id), None
-            )
-        if active_theatre is None:
-            active_theatre = theatres[0]
+    active_theatre = None
+    if theatre_id is not None:
+        active_theatre = next(
+            (t for t in theatres if int(t["id"]) == theatre_id), None
+        )
+    if active_theatre is None:
+        active_theatre = theatres[0]
 
-        showtimes = conn.execute(
-            """
-            SELECT s.*, m.title AS movie_title, m.format AS movie_format,
-                   m.duration_mins, m.poster_url, m.accent_color, m.rating
-            FROM showtimes s
-            JOIN movies m ON m.id = s.movie_id
-            WHERE s.theatre_id = ?
-            ORDER BY s.show_date ASC, s.show_time ASC
-            """,
-            (active_theatre["id"],),
-        ).fetchall()
-    finally:
-        conn.close()
+    movies_by_id = {int(m["id"]): m for m in list_movies()}
+    raw_showtimes = list_showtimes(theatre_id=int(active_theatre["id"]))
+    showtimes = []
+    for st in raw_showtimes:
+        mv = movies_by_id.get(int(st["movie_id"]), {})
+        showtimes.append(
+            {
+                **st,
+                "movie_title": mv.get("title", ""),
+                "movie_format": mv.get("format", ""),
+                "duration_mins": mv.get("duration_mins", 0),
+                "poster_url": mv.get("poster_url", ""),
+                "accent_color": mv.get("accent_color", "#a3e635"),
+                "rating": mv.get("rating", ""),
+            }
+        )
+    showtimes.sort(key=lambda s: (s.get("show_date", ""), s.get("show_time", "")))
 
     return render_template(
         "theatre.html",
@@ -340,33 +332,12 @@ def theatre(theatre_id=None):
 @app.route("/seats/<int:showtime_id>")
 def seats(showtime_id):
     """Synchronized 2D + 3D seat selection page for a specific showtime (468 curved seats)."""
-    conn = get_db_connection()
-    try:
-        showtime = conn.execute(
-            """
-            SELECT s.*, m.title AS movie_title, m.tagline, m.format AS movie_format,
-                   m.duration_mins, m.rating, m.poster_url, m.backdrop_url, m.accent_color,
-                   t.name AS theatre_name, t.location, t.screen_name, t.audio_system
-            FROM showtimes s
-            JOIN movies m ON m.id = s.movie_id
-            JOIN theatres t ON t.id = s.theatre_id
-            WHERE s.id = ?
-            """,
-            (showtime_id,),
-        ).fetchone()
+    showtime = get_enriched_showtime(showtime_id)
+    if not showtime:
+        flash("Selected showtime was not found.", "error")
+        return redirect(url_for("movies"))
 
-        if not showtime:
-            flash("Selected showtime was not found.", "error")
-            return redirect(url_for("movies"))
-
-        booked_rows = conn.execute(
-            "SELECT seat_code FROM booked_seats WHERE showtime_id = ?",
-            (showtime_id,),
-        ).fetchall()
-    finally:
-        conn.close()
-
-    booked_codes = {r["seat_code"] for r in booked_rows}
+    booked_codes = get_booked_seat_codes(showtime_id)
     seat_layout = build_seat_layout(showtime["base_price"], booked_codes)
 
     return render_template(
@@ -382,22 +353,11 @@ def seats(showtime_id):
 @app.route("/api/seats/<int:showtime_id>")
 def api_seats(showtime_id):
     """JSON endpoint returning live booked seats for a showtime."""
-    conn = get_db_connection()
-    try:
-        showtime = conn.execute(
-            "SELECT id, base_price FROM showtimes WHERE id = ?", (showtime_id,)
-        ).fetchone()
-        if not showtime:
-            return jsonify({"error": "Showtime not found"}), 404
+    showtime = get_showtime(showtime_id)
+    if not showtime:
+        return jsonify({"error": "Showtime not found"}), 404
 
-        booked_rows = conn.execute(
-            "SELECT seat_code FROM booked_seats WHERE showtime_id = ?",
-            (showtime_id,),
-        ).fetchall()
-    finally:
-        conn.close()
-
-    booked = sorted(r["seat_code"] for r in booked_rows)
+    booked = sorted(get_booked_seat_codes(showtime_id))
     return jsonify(
         {
             "showtime_id": showtime_id,
@@ -434,68 +394,57 @@ def payment():
                 flash("Please enter a valid 4-digit security PIN to confirm payment.", "error")
                 return redirect(url_for("payment"))
 
-            showtime_id = pending["showtime_id"]
+            showtime_id = int(pending["showtime_id"])
             seat_codes = pending["seats"]
 
-            conn = get_db_connection()
+            showtime = get_enriched_showtime(showtime_id)
+            if not showtime:
+                flash("Showtime no longer exists.", "error")
+                return redirect(url_for("movies"))
+
+            seat_lookup = build_seat_lookup(showtime["base_price"])
+            subtotal = round(sum(seat_lookup[c]["price"] for c in seat_codes), 2)
+            convenience_fee = round(len(seat_codes) * CONVENIENCE_FEE_PER_SEAT, 2)
+            total_amount = round(subtotal + convenience_fee, 2)
+
             try:
-                showtime = conn.execute(
-                    "SELECT id, base_price FROM showtimes WHERE id = ?", (showtime_id,)
-                ).fetchone()
-                if not showtime:
-                    flash("Showtime no longer exists.", "error")
-                    return redirect(url_for("movies"))
-
-                seat_lookup = build_seat_lookup(showtime["base_price"])
-                subtotal = round(sum(seat_lookup[c]["price"] for c in seat_codes), 2)
-                convenience_fee = round(len(seat_codes) * CONVENIENCE_FEE_PER_SEAT, 2)
-                total_amount = round(subtotal + convenience_fee, 2)
-                booking_code = f"TICK-{secrets.randbelow(900000) + 100000}"
-
-                cur = conn.execute(
-                    """
-                    INSERT INTO bookings (
-                        booking_code, user_id, customer_name, customer_email,
-                        showtime_id, seats_csv, seat_count, subtotal,
-                        convenience_fee, total_amount, payment_method, payment_status
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CONFIRMED')
-                    """,
-                    (
-                        booking_code,
-                        session.get("user_id"),
-                        customer_name,
-                        customer_email,
-                        showtime_id,
-                        ",".join(seat_codes),
-                        len(seat_codes),
-                        subtotal,
-                        convenience_fee,
-                        total_amount,
-                        payment_method,
-                    ),
+                booking = create_booking_with_seats(
+                    user_id=session.get("user_id"),
+                    customer_name=customer_name,
+                    customer_email=customer_email,
+                    showtime_id=showtime_id,
+                    seat_codes=seat_codes,
+                    subtotal=subtotal,
+                    convenience_fee=convenience_fee,
+                    total_amount=total_amount,
+                    payment_method=payment_method,
                 )
-                booking_id = cur.lastrowid
-
-                for code in seat_codes:
-                    conn.execute(
-                        "INSERT INTO booked_seats (showtime_id, seat_code, booking_id) VALUES (?, ?, ?)",
-                        (showtime_id, code, booking_id),
-                    )
-                conn.commit()
-            except sqlite3.IntegrityError:
-                conn.rollback()
+            except SeatAlreadyBookedError:
                 flash(
                     "One or more of your selected seats were just booked by another viewer. Please choose different seats.",
                     "error",
                 )
                 session.pop("pending_booking", None)
                 return redirect(url_for("seats", showtime_id=showtime_id))
-            finally:
-                conn.close()
 
+            notify_result = send_booking_confirmation_email(booking, showtime=showtime)
+            booking_code = booking["booking_code"]
             session.pop("pending_booking", None)
             session["last_booking_code"] = booking_code
-            flash("Booking confirmed! Your booked ticket is ready.", "success")
+            if notify_result.get("sent"):
+                sub = notify_result.get("subscriber_email")
+                if sub:
+                    flash(
+                        f"Booking confirmed! Your booked ticket is ready. SNS alert sent to confirmed topic subscriber ({sub}).",
+                        "success",
+                    )
+                else:
+                    flash(
+                        "Booking confirmed! Your booked ticket is ready. SNS alert published to confirmed topic subscribers.",
+                        "success",
+                    )
+            else:
+                flash("Booking confirmed! Your booked ticket is ready.", "success")
             return redirect(url_for("ticket", booking_code=booking_code))
 
         # Step 1: Receiving selected seats from seats.html
@@ -506,11 +455,8 @@ def payment():
             return redirect(url_for("movies"))
 
         showtime_id = int(showtime_id_raw)
-        # Preserve unique order of valid seat keys like A(0,1)
         requested_seats = []
         seen = set()
-        # Split carefully: keys contain commas inside parentheses like A(0,1),B(1,2)
-        import re
         for match in re.finditer(r"[A-Z]\(\d+,\d+\)", seats_raw):
             code = match.group(0)
             if code not in seen:
@@ -525,32 +471,23 @@ def payment():
             flash(f"You can book up to {MAX_SEATS_PER_BOOKING} seats per transaction.", "error")
             return redirect(url_for("seats", showtime_id=showtime_id))
 
-        conn = get_db_connection()
-        try:
-            showtime = conn.execute(
-                "SELECT id, base_price FROM showtimes WHERE id = ?", (showtime_id,)
-            ).fetchone()
-            if not showtime:
-                flash("Showtime not found.", "error")
-                return redirect(url_for("movies"))
+        showtime = get_showtime(showtime_id)
+        if not showtime:
+            flash("Showtime not found.", "error")
+            return redirect(url_for("movies"))
 
-            seat_lookup = build_seat_lookup(showtime["base_price"])
-            invalid = [c for c in requested_seats if c not in seat_lookup]
-            if invalid:
-                flash("Invalid seat key detected.", "error")
-                return redirect(url_for("seats", showtime_id=showtime_id))
+        seat_lookup = build_seat_lookup(showtime["base_price"])
+        invalid = [c for c in requested_seats if c not in seat_lookup]
+        if invalid:
+            flash("Invalid seat key detected.", "error")
+            return redirect(url_for("seats", showtime_id=showtime_id))
 
-            placeholders = ",".join("?" for _ in requested_seats)
-            taken = conn.execute(
-                f"SELECT seat_code FROM booked_seats WHERE showtime_id = ? AND seat_code IN ({placeholders})",
-                (showtime_id, *requested_seats),
-            ).fetchall()
-            if taken:
-                taken_list = ", ".join(r["seat_code"] for r in taken)
-                flash(f"Sorry, seat(s) {taken_list} are already booked.", "error")
-                return redirect(url_for("seats", showtime_id=showtime_id))
-        finally:
-            conn.close()
+        booked_codes = get_booked_seat_codes(showtime_id)
+        taken = [c for c in requested_seats if c in booked_codes]
+        if taken:
+            taken_list = ", ".join(taken)
+            flash(f"Sorry, seat(s) {taken_list} are already booked.", "error")
+            return redirect(url_for("seats", showtime_id=showtime_id))
 
         session["pending_booking"] = {
             "showtime_id": showtime_id,
@@ -564,23 +501,7 @@ def payment():
         flash("Select a showtime and seats first to proceed to payment.", "info")
         return redirect(url_for("movies"))
 
-    conn = get_db_connection()
-    try:
-        showtime = conn.execute(
-            """
-            SELECT s.*, m.title AS movie_title, m.format AS movie_format,
-                   m.duration_mins, m.rating, m.poster_url, m.accent_color,
-                   t.name AS theatre_name, t.screen_name, t.location
-            FROM showtimes s
-            JOIN movies m ON m.id = s.movie_id
-            JOIN theatres t ON t.id = s.theatre_id
-            WHERE s.id = ?
-            """,
-            (pending["showtime_id"],),
-        ).fetchone()
-    finally:
-        conn.close()
-
+    showtime = get_enriched_showtime(int(pending["showtime_id"]))
     if not showtime:
         session.pop("pending_booking", None)
         flash("Showtime not found.", "error")
@@ -607,45 +528,12 @@ def payment():
 def ticket(booking_code=None):
     """Display confirmed e-ticket with QR code and user's recent bookings."""
     code = booking_code or session.get("last_booking_code")
-    conn = get_db_connection()
-    try:
-        booking = None
-        if code:
-            booking = conn.execute(
-                """
-                SELECT b.*, s.show_date, s.show_time, s.base_price,
-                       m.title AS movie_title, m.format AS movie_format,
-                       m.duration_mins, m.rating, m.poster_url, m.accent_color,
-                       t.name AS theatre_name, t.screen_name, t.location, t.audio_system
-                FROM bookings b
-                JOIN showtimes s ON s.id = b.showtime_id
-                JOIN movies m ON m.id = s.movie_id
-                JOIN theatres t ON t.id = s.theatre_id
-                WHERE b.booking_code = ?
-                """,
-                (code,),
-            ).fetchone()
+    booking = get_booking_details(code) if code else None
 
-        user_bookings = []
-        if session.get("user_id"):
-            user_bookings = conn.execute(
-                """
-                SELECT b.booking_code, b.seats_csv, b.seat_count, b.total_amount, b.created_at,
-                       s.show_date, s.show_time, m.title AS movie_title, m.format AS movie_format,
-                       t.name AS theatre_name
-                FROM bookings b
-                JOIN showtimes s ON s.id = b.showtime_id
-                JOIN movies m ON m.id = s.movie_id
-                JOIN theatres t ON t.id = s.theatre_id
-                WHERE b.user_id = ?
-                ORDER BY b.created_at DESC
-                """,
-                (session["user_id"],),
-            ).fetchall()
-    finally:
-        conn.close()
+    user_bookings = []
+    if session.get("user_id"):
+        user_bookings = list_user_bookings(session["user_id"])
 
-    import re
     parsed_seats = []
     if booking:
         parsed_seats = re.findall(r"[A-Z]\(\d+,\d+\)", booking["seats_csv"])

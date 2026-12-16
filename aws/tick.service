@@ -1,0 +1,15 @@
+[Unit]
+Description=TICK 3D Movie Booking Flask App (Gunicorn)
+After=network.target
+
+[Service]
+User=ec2-user
+Group=ec2-user
+WorkingDirectory=/opt/3D_Movie_Booking
+EnvironmentFile=/etc/tick.env
+ExecStart=/opt/3D_Movie_Booking/.venv/bin/gunicorn --workers 2 --threads 4 --bind 127.0.0.1:5000 app:app
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
