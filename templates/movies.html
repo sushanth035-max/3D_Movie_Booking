@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Movies &amp; Showtimes — TICK</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel+Decorative:wght@700;900&family=Cinzel:wght@600;700;800;900&family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,500&family=Outfit:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}" />
+</head>
+<body>
+  <header class="navbar">
+    <div class="container nav-inner">
+      <a href="{{ url_for('index') }}" class="brand">
+        <span class="brand-mark">3D</span>
+        <strong class="brand-strong">TICK</strong>
+      </a>
+      <button class="nav-toggle" type="button" aria-label="Toggle Menu" data-nav-toggle>☰</button>
+      <nav class="nav-links" data-nav-menu>
+        <a href="{{ url_for('index') }}">Home</a>
+        <a href="{{ url_for('movies') }}" class="active">Movies</a>
+        <a href="{{ url_for('ticket') }}">My Tickets</a>
+      </nav>
+      <div class="nav-actions">
+        {% if current_user %}
+          <span class="user-pill">{{ current_user.full_name }}</span>
+          <a href="{{ url_for('logout') }}" class="btn btn-ghost btn-sm">Sign Out</a>
+        {% else %}
+          <a href="{{ url_for('login') }}" class="btn btn-ghost btn-sm">Sign In</a>
+          <a href="{{ url_for('register') }}" class="btn btn-primary btn-sm">Register</a>
+        {% endif %}
+      </div>
+    </div>
+  </header>
+
+  <main class="section">
+    <div class="container">
+      {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+          <div class="flash-stack">
+            {% for category, msg in messages %}
+              <div class="flash flash-{{ category }}">{{ msg }}</div>
+            {% endfor %}
+          </div>
+        {% endif %}
+      {% endwith %}
+
+      <div class="page-header">
+        {% if is_single_movie and movies %}
+          <div>
+            <span class="eyebrow">Film Overview &amp; Showtimes</span>
+            <h1>{{ movies[0].title }}</h1>
+            <p class="muted">Choose a show timing below to select your seats in 3D.</p>
+          </div>
+          <a href="{{ url_for('movies') }}" class="btn btn-outline btn-sm">← All Films</a>
+        {% else %}
+          <div>
+            <span class="eyebrow">Now Playing</span>
+            <h1>Movies &amp; Showtimes</h1>
+            <p class="muted">Select any film to view its overview and 6 daily showtimes.</p>
+          </div>
+        {% endif %}
+      </div>
+
+      {% if not is_single_movie %}
+      <form method="GET" action="{{ url_for('movies') }}" class="filter-bar">
+        <input type="text" name="q" value="{{ search_query }}" placeholder="Search movie title, genre, or tagline..." class="filter-search" />
+        <select name="genre">
+          <option value="">All Genres</option>
+          {% for g in genres %}
+            <option value="{{ g }}" {% if selected_genre == g %}selected{% endif %}>{{ g }}</option>
+          {% endfor %}
+        </select>
+        <select name="format">
+          <option value="">All Formats</option>
+          {% for f in formats %}
+            <option value="{{ f }}" {% if selected_format == f %}selected{% endif %}>{{ f }}</option>
+          {% endfor %}
+        </select>
+        <button type="submit" class="btn btn-primary btn-sm">Filter</button>
+        {% if search_query or selected_genre or selected_format %}
+          <a href="{{ url_for('movies') }}" class="btn btn-ghost btn-sm">Reset</a>
+        {% endif %}
+      </form>
+      {% endif %}
+
+      {% if movies %}
+        <div class="movie-catalog-list">
+          {% for movie in movies %}
+            <article id="movie-{{ movie.id }}" class="catalog-card" style="--accent: {{ movie.accent_color }}; --poster-bg: url('{{ movie.backdrop_url or movie.poster_url }}');">
+              <div class="catalog-poster">
+                <img src="{{ movie.poster_url }}" alt="{{ movie.title }}" />
+              </div>
+              <div class="catalog-body">
+                <div class="catalog-top">
+                  <div>
+                    <div class="badge-row">
+                      <span class="badge">{{ movie.format }}</span>
+                      <span class="rating-tag">{{ movie.rating }}</span>
+                      <span class="score-pill-inline">★ {{ movie.score }}</span>
+                    </div>
+                    <h2>
+                      <a href="{{ url_for('movies', movie_id=movie.id) }}">{{ movie.title }}</a>
+                    </h2>
+                    <p class="movie-genre">{{ movie.genre }} • {{ movie.duration_mins }} mins • {{ movie.language }} • {{ movie.release_year }}</p>
+                  </div>
+                </div>
+
+                <div class="film-summary-box">
+                  <span class="summary-heading">Film Summarization</span>
+                  <p class="catalog-desc">{{ movie.description }}</p>
+                  {% if movie.director or movie.cast_names %}
+                    <div class="film-credits">
+                      {% if movie.director %}<span><strong>Director:</strong> {{ movie.director }}</span>{% endif %}
+                      {% if movie.cast_names %}<span><strong>Cast:</strong> {{ movie.cast_names }}</span>{% endif %}
+                    </div>
+                  {% endif %}
+                </div>
+
+                <div class="showtime-picker">
+                  <span class="showtime-label">Available Showtimes (Click to Select Seats in 3D):</span>
+                  {% if movie.showtimes %}
+                    <div class="showtime-buttons">
+                      {% for st in movie.showtimes %}
+                        <a href="{{ url_for('seats', showtime_id=st.id) }}" class="showtime-btn">
+                          <strong>{{ st.show_time }}</strong>
+                          <span>{{ st.show_date }} • {{ st.theatre_name }}</span>
+                          <small>From ₹{{ "%.2f"|format(st.base_price) }}</small>
+                        </a>
+                      {% endfor %}
+                    </div>
+                  {% else %}
+                    <p class="muted">No showtimes scheduled currently.</p>
+                  {% endif %}
+                </div>
+              </div>
+            </article>
+          {% endfor %}
+        </div>
+      {% else %}
+        <div class="empty-state">
+          <h3>No movies matched your filters</h3>
+          <p class="muted">Try clearing your search or switching formats.</p>
+          <a href="{{ url_for('movies') }}" class="btn btn-primary btn-sm">Show All Movies</a>
+        </div>
+      {% endif %}
+    </div>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <p>© {{ current_year }} <strong class="brand-strong">TICK</strong> • 3D Movie Ticket Booking</p>
+      <div class="footer-links">
+        <a href="{{ url_for('index') }}">Home</a>
+        <a href="{{ url_for('theatre') }}">3D Hall</a>
+        <a href="{{ url_for('ticket') }}">Tickets</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="{{ url_for('static', filename='js/main.js') }}"></script>
+</body>
+</html>

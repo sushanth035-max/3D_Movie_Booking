@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Payment &amp; Checkout — TICK</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel+Decorative:wght@700;900&family=Cinzel:wght@600;700;800;900&family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,500&family=Outfit:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}" />
+</head>
+<body>
+  <header class="navbar">
+    <div class="container nav-inner">
+      <a href="{{ url_for('index') }}" class="brand">
+        <span class="brand-mark">3D</span>
+        <strong class="brand-strong">TICK</strong>
+      </a>
+      <button class="nav-toggle" type="button" aria-label="Toggle Menu" data-nav-toggle>☰</button>
+      <nav class="nav-links" data-nav-menu>
+        <a href="{{ url_for('index') }}">Home</a>
+        <a href="{{ url_for('movies') }}">Movies</a>
+        <a href="{{ url_for('ticket') }}">My Tickets</a>
+      </nav>
+      <div class="nav-actions">
+        {% if current_user %}
+          <span class="user-pill">{{ current_user.full_name }}</span>
+        {% endif %}
+      </div>
+    </div>
+  </header>
+
+  <main class="section">
+    <div class="container">
+      {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+          <div class="flash-stack">
+            {% for category, msg in messages %}
+              <div class="flash flash-{{ category }}">{{ msg }}</div>
+            {% endfor %}
+          </div>
+        {% endif %}
+      {% endwith %}
+
+      <div class="page-header">
+        <div>
+          <span class="eyebrow">Step 3 of 3 • Secure Checkout</span>
+          <h1>Complete Your Booking</h1>
+          <p class="muted">Confirm your contact details and payment method to lock your 3D seats.</p>
+        </div>
+        <a href="{{ url_for('seats', showtime_id=showtime.id) }}" class="btn btn-outline btn-sm">← Change Seats</a>
+      </div>
+
+      <div class="payment-grid">
+        <form method="POST" action="{{ url_for('payment') }}" class="payment-form-card" id="payment-checkout-form">
+          <input type="hidden" name="action" value="confirm_payment" />
+          <input type="hidden" name="payment_method" id="payment_method_input" value="Card" />
+          <input type="hidden" name="payment_pin" id="payment_pin_input" value="" />
+
+          <h3>1. Ticket Holder Details</h3>
+          <div class="form-row-2">
+            <div class="form-group">
+              <label for="customer_name">Full Name</label>
+              <input id="customer_name" type="text" name="customer_name"
+                     value="{{ current_user.full_name if current_user else '' }}"
+                     placeholder="Enter your name" required />
+            </div>
+            <div class="form-group">
+              <label for="customer_email">Email for E-Ticket</label>
+              <input id="customer_email" type="email" name="customer_email"
+                     value="{{ current_user.email if current_user else '' }}"
+                     placeholder="you@example.com" required />
+            </div>
+          </div>
+
+          <h3>2. Payment Method</h3>
+          <div class="payment-tabs">
+            <button type="button" class="pay-tab active" data-pay-method="Card">Credit / Debit Card</button>
+            <button type="button" class="pay-tab" data-pay-method="UPI">UPI / Instant Pay</button>
+            <button type="button" class="pay-tab" data-pay-method="Wallet">TICK Wallet</button>
+          </div>
+
+          <div class="pay-panel active" data-pay-panel="Card">
+            <div class="form-group">
+              <label for="card_number">Card Number (Demo)</label>
+              <input id="card_number" type="text" value="4242 •••• •••• 4242" maxlength="22" />
+            </div>
+            <div class="form-row-2">
+              <div class="form-group">
+                <label for="card_exp">Expiry</label>
+                <input id="card_exp" type="text" value="09/29" maxlength="7" />
+              </div>
+              <div class="form-group">
+                <label for="card_cvv">CVV</label>
+                <input id="card_cvv" type="password" value="123" maxlength="4" />
+              </div>
+            </div>
+          </div>
+
+          <div class="pay-panel" data-pay-panel="UPI">
+            <div class="form-group">
+              <label for="upi_id">UPI ID</label>
+              <input id="upi_id" type="text" placeholder="username@upi" value="cineviewer@upi" />
+            </div>
+          </div>
+
+          <div class="pay-panel" data-pay-panel="Wallet">
+            <p class="muted">Instant 1-click checkout using your TICK Digital Wallet balance.</p>
+          </div>
+
+          <button type="button" id="btn-open-pin-modal" class="btn btn-primary btn-lg btn-block">
+            Pay ₹{{ "%.2f"|format(total_amount) }} &amp; Generate 3D Ticket
+          </button>
+        </form>
+
+        <!-- Payment Security PIN Modal -->
+        <div class="pin-modal-backdrop" id="pin-modal" aria-hidden="true">
+          <div class="pin-modal-card" role="dialog" aria-modal="true" aria-labelledby="pin-modal-title">
+            <span class="eyebrow">Payment Verification</span>
+            <h3 id="pin-modal-title">Enter 4-Digit Security PIN</h3>
+            <p class="muted">
+              Authorizing <strong class="mono">₹{{ "%.2f"|format(total_amount) }}</strong> via
+              <strong id="pin-method-label">Card</strong>
+            </p>
+
+            <div class="pin-boxes" id="pin-boxes">
+              <input type="password" inputmode="numeric" maxlength="1" class="pin-digit" aria-label="PIN digit 1" />
+              <input type="password" inputmode="numeric" maxlength="1" class="pin-digit" aria-label="PIN digit 2" />
+              <input type="password" inputmode="numeric" maxlength="1" class="pin-digit" aria-label="PIN digit 3" />
+              <input type="password" inputmode="numeric" maxlength="1" class="pin-digit" aria-label="PIN digit 4" />
+            </div>
+
+            <p class="pin-error-msg" id="pin-error-msg"></p>
+
+            <div class="pin-keypad">
+              <button type="button" class="pin-key" data-pin-key="1">1</button>
+              <button type="button" class="pin-key" data-pin-key="2">2</button>
+              <button type="button" class="pin-key" data-pin-key="3">3</button>
+              <button type="button" class="pin-key" data-pin-key="4">4</button>
+              <button type="button" class="pin-key" data-pin-key="5">5</button>
+              <button type="button" class="pin-key" data-pin-key="6">6</button>
+              <button type="button" class="pin-key" data-pin-key="7">7</button>
+              <button type="button" class="pin-key" data-pin-key="8">8</button>
+              <button type="button" class="pin-key" data-pin-key="9">9</button>
+              <button type="button" class="pin-key pin-key-fn" data-pin-action="clear">Clear</button>
+              <button type="button" class="pin-key" data-pin-key="0">0</button>
+              <button type="button" class="pin-key pin-key-fn" data-pin-action="back">⌫</button>
+            </div>
+
+            <div class="pin-modal-actions">
+              <button type="button" class="btn btn-outline btn-sm" id="btn-cancel-pin">Cancel</button>
+              <button type="button" class="btn btn-primary" id="btn-verify-pin">Verify PIN &amp; Pay</button>
+            </div>
+          </div>
+        </div>
+
+        <aside class="summary-card">
+          <div class="summary-movie">
+            <img src="{{ showtime.poster_url }}" alt="{{ showtime.movie_title }}" />
+            <div>
+              <span class="badge">{{ showtime.movie_format }}</span>
+              <h3>{{ showtime.movie_title }}</h3>
+              <p class="muted">{{ showtime.theatre_name }}</p>
+              <p class="muted">{{ showtime.screen_name }}</p>
+              <p class="mono">{{ showtime.show_date }} • {{ showtime.show_time }}</p>
+            </div>
+          </div>
+
+          <div class="summary-seats">
+            <h4>Selected Seats ({{ seat_details|length }})</h4>
+            <ul class="seat-breakdown-list">
+              {% for seat in seat_details %}
+                <li>
+                  <span>
+                    <strong class="mono">{{ seat.code }}</strong>
+                    <small class="muted">• {{ seat.tier }}</small>
+                  </span>
+                  <strong>₹{{ "%.2f"|format(seat.price) }}</strong>
+                </li>
+              {% endfor %}
+            </ul>
+          </div>
+
+          <div class="summary-totals">
+            <div>
+              <span>Tickets Subtotal</span>
+              <span>₹{{ "%.2f"|format(subtotal) }}</span>
+            </div>
+            <div>
+              <span>Convenience Fee</span>
+              <span>₹{{ "%.2f"|format(convenience_fee) }}</span>
+            </div>
+            <div class="summary-grand">
+              <span>Total Payable</span>
+              <span>₹{{ "%.2f"|format(total_amount) }}</span>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </div>
+  </main>
+
+  <script src="{{ url_for('static', filename='js/main.js') }}"></script>
+</body>
+</html>

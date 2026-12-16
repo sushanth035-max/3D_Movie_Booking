@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Select 3D Seats — {{ showtime.movie_title }} | TICK</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel+Decorative:wght@700;900&family=Cinzel:wght@600;700;800;900&family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,500&family=Outfit:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <header class="navbar">
+    <div class="container nav-inner">
+      <a href="{{ url_for('index') }}" class="brand">
+        <span class="brand-mark">3D</span>
+        <strong class="brand-strong">TICK</strong>
+      </a>
+      <button class="nav-toggle" type="button" aria-label="Toggle Menu" data-nav-toggle>☰</button>
+      <nav class="nav-links" data-nav-menu>
+        <a href="{{ url_for('index') }}">Home</a>
+        <a href="{{ url_for('movies') }}">Movies</a>
+        <a href="{{ url_for('ticket') }}">My Tickets</a>
+      </nav>
+      <div class="nav-actions">
+        {% if current_user %}
+          <span class="user-pill">{{ current_user.full_name }}</span>
+          <a href="{{ url_for('logout') }}" class="btn btn-ghost btn-sm">Sign Out</a>
+        {% else %}
+          <a href="{{ url_for('login', next=request.path) }}" class="btn btn-ghost btn-sm">Sign In</a>
+        {% endif %}
+      </div>
+    </div>
+  </header>
+
+  <main class="seats-page">
+    <div class="container">
+      {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+          <div class="flash-stack">
+            {% for category, msg in messages %}
+              <div class="flash flash-{{ category }}">{{ msg }}</div>
+            {% endfor %}
+          </div>
+        {% endif %}
+      {% endwith %}
+
+      <div class="showtime-banner" style="--accent: {{ showtime.accent_color }}; --poster-bg: url('{{ showtime.backdrop_url or showtime.poster_url }}');">
+        <div class="banner-movie">
+          <img src="{{ showtime.poster_url }}" alt="{{ showtime.movie_title }}" class="banner-poster" />
+          <div>
+            <div class="badge-row">
+              <span class="badge">{{ showtime.movie_format }}</span>
+              <span class="rating-tag">{{ showtime.rating }}</span>
+            </div>
+            <h1>{{ showtime.movie_title }}</h1>
+            <p class="muted">
+              {{ showtime.theatre_name }} ({{ showtime.screen_name }}) •
+              <strong class="mono">{{ showtime.show_date }}</strong> at <strong class="mono">{{ showtime.show_time }}</strong>
+            </p>
+          </div>
+        </div>
+        <div class="view-mode-switch">
+          <button type="button" class="btn btn-sm btn-primary" data-layout-mode="split">Split 3D + 2D</button>
+          <button type="button" class="btn btn-sm btn-outline" data-layout-mode="3d">Full 3D</button>
+          <button type="button" class="btn btn-sm btn-outline" data-layout-mode="2d">2D Seat Key Map</button>
+        </div>
+      </div>
+
+      <div class="booking-workspace" id="booking-workspace" data-layout="split">
+        <!-- Left/Top: Interactive 3D Theatre -->
+        <section class="workspace-3d" id="viewer-fullscreen-root">
+          <div class="viewer-toolbar">
+            <div class="camera-presets">
+              <button type="button" class="btn btn-sm btn-outline active" data-cam-preset="overview">Back View</button>
+              <button type="button" class="btn btn-sm btn-outline" data-cam-preset="front">Screen → Balcony</button>
+              <button type="button" class="btn btn-sm btn-outline" data-cam-preset="topdown">Top-Down</button>
+              <button type="button" class="btn btn-sm btn-outline" data-cam-preset="isometric">Cutaway</button>
+              <button type="button" class="btn btn-sm btn-outline" id="btn-seat-pov" disabled>Re-center POV</button>
+            </div>
+            <div class="viewer-toggles">
+              <label class="toggle-chip">
+                <input type="checkbox" id="toggle-ceiling" />
+                <span>Ceiling</span>
+              </label>
+              <button type="button" class="btn btn-sm btn-outline" id="btn-fullscreen-3d">⛶ Full Screen</button>
+            </div>
+          </div>
+
+          <div class="seat-preview-bar" id="seat-preview-bar">
+            <div class="preview-info">
+              <span class="preview-badge">VIEWING MODE</span>
+              <span id="preview-seat-text" class="muted">Click any seat in the 2D map to preview its 3D view</span>
+            </div>
+            <button type="button" class="btn btn-sm btn-primary" id="btn-toggle-select-preview" disabled>
+              Select This Seat
+            </button>
+          </div>
+
+          <div class="canvas-stage canvas-stage-booking" id="theatre-canvas-wrap"
+               data-mode="booking"
+               data-model-url="{{ url_for('serve_model', filename='cinema.glb') }}"
+               data-movie-title="{{ showtime.movie_title }}"
+               data-poster-url="{{ showtime.poster_url }}"
+               data-accent-color="{{ showtime.accent_color }}">
+            <div class="canvas-loader" id="canvas-loader">
+              <div class="spinner"></div>
+              <span>Loading 3D Curved Cinema Hall...</span>
+            </div>
+            <div class="canvas-hud">
+              <span id="hud-seat-label">Hover or click any 3D seat to select</span>
+              <span class="muted">468 Curved Seats (A–Z)</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- Right/Bottom: 2D Seat Map (Exact PDF 26 rows x 18 cols with L/M/R blocks) -->
+        <section class="workspace-2d">
+          <div class="seat-legend">
+            <span><i class="swatch swatch-std"></i> Second Class A-B (₹100)</span>
+            <span><i class="swatch swatch-prime"></i> First Class F-S (₹150)</span>
+            <span><i class="swatch swatch-vip"></i> Balcony T-Z (₹200)</span>
+            <span><i class="swatch swatch-preview"></i> Viewing</span>
+            <span><i class="swatch swatch-selected"></i> Selected</span>
+            <span><i class="swatch swatch-booked"></i> Booked</span>
+          </div>
+
+          <div class="screen-indicator">
+            <div class="screen-curve"></div>
+            <span>70MM SILVER SCREEN — SECOND CLASS A-B CLOSEST</span>
+          </div>
+
+          <div class="seat-map-scroll">
+            <div class="seat-grid-header">
+              <span class="row-label-col">Row</span>
+              <div class="block-header block-left">Left (1–3)</div>
+              <div class="aisle-gap"></div>
+              <div class="block-header block-mid">Middle (4–15)</div>
+              <div class="aisle-gap"></div>
+              <div class="block-header block-right">Right (16–18)</div>
+            </div>
+
+            {% for row_obj in seat_layout %}
+              {% if row_obj.row == 'A' %}
+                <div class="section-divider">Second Class A-B (₹100)</div>
+              {% elif row_obj.row == 'F' %}
+                <div class="section-divider">First Class F-S (₹150)</div>
+              {% elif row_obj.row == 'T' %}
+                <div class="section-divider section-divider-balcony">Balcony T-Z (₹200)</div>
+              {% endif %}
+              <div class="seat-row" data-tier="{{ row_obj.tier }}">
+                <span class="row-label-col" title="Row {{ row_obj.row }} ({{ row_obj.tier }} - ₹{{ '%.2f'|format(row_obj.price) }})">
+                  {{ row_obj.row }}
+                </span>
+
+                <div class="seat-block seat-block-left">
+                  {% for s in row_obj.seats if s.block == 'L' %}
+                    <button type="button"
+                            class="seat-btn tier-{{ row_obj.tier|lower|replace(' ', '-') }} {% if s.is_booked %}is-booked{% endif %}"
+                            data-seat-code="{{ s.code }}"
+                            data-mesh-name="{{ s.mesh_name }}"
+                            data-node-name="{{ s.node_name }}"
+                            data-row="{{ s.row }}"
+                            data-col="{{ s.col }}"
+                            data-tier="{{ s.tier }}"
+                            data-price="{{ s.price }}"
+                            {% if s.is_booked %}disabled{% endif %}
+                            title="{{ s.code }} • {{ s.tier }} • ₹{{ '%.2f'|format(s.price) }}">
+                      {{ s.col }}
+                    </button>
+                  {% endfor %}
+                </div>
+
+                <div class="aisle-gap"></div>
+
+                <div class="seat-block seat-block-mid">
+                  {% for s in row_obj.seats if s.block == 'M' %}
+                    <button type="button"
+                            class="seat-btn tier-{{ row_obj.tier|lower|replace(' ', '-') }} {% if s.is_booked %}is-booked{% endif %}"
+                            data-seat-code="{{ s.code }}"
+                            data-mesh-name="{{ s.mesh_name }}"
+                            data-node-name="{{ s.node_name }}"
+                            data-row="{{ s.row }}"
+                            data-col="{{ s.col }}"
+                            data-tier="{{ s.tier }}"
+                            data-price="{{ s.price }}"
+                            {% if s.is_booked %}disabled{% endif %}
+                            title="{{ s.code }} • {{ s.tier }} • ₹{{ '%.2f'|format(s.price) }}">
+                      {{ s.col }}
+                    </button>
+                  {% endfor %}
+                </div>
+
+                <div class="aisle-gap"></div>
+
+                <div class="seat-block seat-block-right">
+                  {% for s in row_obj.seats if s.block == 'R' %}
+                    <button type="button"
+                            class="seat-btn tier-{{ row_obj.tier|lower|replace(' ', '-') }} {% if s.is_booked %}is-booked{% endif %}"
+                            data-seat-code="{{ s.code }}"
+                            data-mesh-name="{{ s.mesh_name }}"
+                            data-node-name="{{ s.node_name }}"
+                            data-row="{{ s.row }}"
+                            data-col="{{ s.col }}"
+                            data-tier="{{ s.tier }}"
+                            data-price="{{ s.price }}"
+                            {% if s.is_booked %}disabled{% endif %}
+                            title="{{ s.code }} • {{ s.tier }} • ₹{{ '%.2f'|format(s.price) }}">
+                      {{ s.col }}
+                    </button>
+                  {% endfor %}
+                </div>
+              </div>
+            {% endfor %}
+          </div>
+        </section>
+      </div>
+
+      <!-- Sticky Checkout Bar -->
+      <div class="checkout-dock">
+        <div class="dock-info">
+          <div class="dock-seats">
+            <span class="muted">Selected Seats (<span id="selected-count">0</span>/{{ max_seats }}):</span>
+            <div id="selected-badges" class="selected-badges">
+              <span class="muted">None selected yet — click any seat in 2D or 3D</span>
+            </div>
+          </div>
+          <div class="dock-totals">
+            <div>
+              <span class="muted">Subtotal</span>
+              <strong id="subtotal-amount">₹0.00</strong>
+            </div>
+            <div>
+              <span class="muted">Fee (₹{{ "%.2f"|format(convenience_fee_per_seat) }}/seat)</span>
+              <strong id="fee-amount">₹0.00</strong>
+            </div>
+            <div class="dock-grand">
+              <span class="muted">Total</span>
+              <strong id="total-amount">₹0.00</strong>
+            </div>
+          </div>
+        </div>
+
+        <form method="POST" action="{{ url_for('payment') }}" id="seat-checkout-form" class="dock-actions">
+          <input type="hidden" name="action" value="review" />
+          <input type="hidden" name="showtime_id" value="{{ showtime.id }}" />
+          <input type="hidden" name="selected_seats" id="selected-seats-input" value="" />
+          <button type="button" id="btn-clear-seats" class="btn btn-ghost btn-sm" disabled>Clear</button>
+          <button type="submit" id="btn-proceed-payment" class="btn btn-primary" disabled>Proceed to Payment →</button>
+        </form>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    window.BOOKING_CONFIG = {
+      showtimeId: {{ showtime.id }},
+      maxSeats: {{ max_seats }},
+      feePerSeat: {{ convenience_fee_per_seat }},
+      bookedSeats: {{ booked_codes|tojson }}
+    };
+  </script>
+  <script src="{{ url_for('static', filename='js/main.js') }}"></script>
+  <script type="module" src="{{ url_for('static', filename='js/theatre3d.js') }}"></script>
+  <script type="module" src="{{ url_for('static', filename='js/seats.js') }}"></script>
+</body>
+</html>

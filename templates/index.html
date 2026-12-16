@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TICK — 3D Movie Ticket Booking</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel+Decorative:wght@700;900&family=Cinzel:wght@600;700;800;900&family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,500&family=Outfit:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}" />
+</head>
+<body>
+  <header class="navbar">
+    <div class="container nav-inner">
+      <a href="{{ url_for('index') }}" class="brand">
+        <span class="brand-mark">3D</span>
+        <strong class="brand-strong">TICK</strong>
+      </a>
+      <button class="nav-toggle" type="button" aria-label="Toggle Menu" data-nav-toggle>☰</button>
+      <nav class="nav-links" data-nav-menu>
+        <a href="{{ url_for('index') }}" class="active">Home</a>
+        <a href="{{ url_for('movies') }}">Movies</a>
+        <a href="{{ url_for('ticket') }}">My Tickets</a>
+      </nav>
+      <div class="nav-actions">
+        {% if current_user %}
+          <span class="user-pill">{{ current_user.full_name }}</span>
+          <a href="{{ url_for('logout') }}" class="btn btn-ghost btn-sm">Sign Out</a>
+        {% else %}
+          <a href="{{ url_for('login') }}" class="btn btn-ghost btn-sm">Sign In</a>
+          <a href="{{ url_for('register') }}" class="btn btn-primary btn-sm">Get Started</a>
+        {% endif %}
+      </div>
+    </div>
+  </header>
+
+  <main>
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% if messages %}
+        <div class="container flash-stack">
+          {% for category, msg in messages %}
+            <div class="flash flash-{{ category }}">{{ msg }}</div>
+          {% endfor %}
+        </div>
+      {% endif %}
+    {% endwith %}
+
+    <section class="hero">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <h1 class="hero-brand-title"><strong class="brand-strong-lg">TICK</strong></h1>
+          <div class="hero-stats hero-stats-2">
+            <div class="stat-box">
+              <strong>{{ all_movies|length }} Films</strong>
+              <span>Now Showing</span>
+            </div>
+            <div class="stat-box">
+              <strong>{{ total_shows }} Shows</strong>
+              <span>Available Today &amp; Tomorrow</span>
+            </div>
+          </div>
+          <div class="hero-cta">
+            <a href="{{ url_for('movies') }}" class="btn btn-primary btn-lg">Browse Films &amp; Book</a>
+            <a href="{{ url_for('theatre') }}" class="btn btn-outline btn-lg">Explore 3D Hall</a>
+          </div>
+        </div>
+
+        <div class="hero-showcase">
+          {% if all_movies %}
+            <div class="hero-carousel" data-hero-carousel>
+              <div class="hero-slides">
+                {% for hero_movie in all_movies %}
+                  <div class="hero-feature-card hero-slide {% if loop.first %}is-active{% endif %}"
+                       style="--accent: {{ hero_movie.accent_color }};"
+                       data-slide-index="{{ loop.index0 }}">
+                    <img src="{{ hero_movie.poster_url }}" alt="{{ hero_movie.title }}" class="hero-poster" />
+                    <div class="hero-feature-info">
+                      <div class="badge-row">
+                        <span class="badge">{{ hero_movie.format }}</span>
+                        {% if hero_movie.theatre_name %}
+                          <span class="theatre-pill-inline">{{ hero_movie.theatre_name }}</span>
+                        {% endif %}
+                      </div>
+                      <h3>{{ hero_movie.title }}</h3>
+                      <p>{{ hero_movie.tagline }}</p>
+                      <div class="meta-row">
+                        <span>★ {{ hero_movie.score }}</span>
+                        <span>•</span>
+                        <span>{{ hero_movie.duration_mins }} min</span>
+                        <span>•</span>
+                        <span>{{ hero_movie.rating }}</span>
+                      </div>
+                      <a href="{{ url_for('movies', movie_id=hero_movie.id) }}" class="btn btn-primary btn-sm">Pick Showtime</a>
+                    </div>
+                  </div>
+                {% endfor %}
+              </div>
+              <div class="hero-dots" aria-label="Film showcase controls">
+                {% for hero_movie in all_movies %}
+                  <button type="button"
+                          class="hero-dot {% if loop.first %}is-active{% endif %}"
+                          data-slide-to="{{ loop.index0 }}"
+                          aria-label="Show {{ hero_movie.title }}"></button>
+                {% endfor %}
+              </div>
+            </div>
+          {% endif %}
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <span class="eyebrow">Now Showing</span>
+            <h2>Featured Films</h2>
+          </div>
+          <a href="{{ url_for('movies') }}" class="link-arrow">All {{ all_movies|length }} Films →</a>
+        </div>
+
+        <div class="movie-grid">
+          {% for movie in featured_movies %}
+            <article class="movie-card" style="--accent: {{ movie.accent_color }};">
+              <div class="movie-poster-wrap">
+                <img src="{{ movie.poster_url }}" alt="{{ movie.title }}" />
+                <span class="format-pill">{{ movie.format }}</span>
+                <span class="score-pill">★ {{ movie.score }}</span>
+                {% if movie.theatre_name %}
+                  <span class="theatre-pill">{{ movie.theatre_name }}</span>
+                {% endif %}
+              </div>
+              <div class="movie-body">
+                <h3>{{ movie.title }}</h3>
+                <p class="movie-genre">{{ movie.genre }} • {{ movie.duration_mins }}m</p>
+                <p class="movie-tagline">{{ movie.description }}</p>
+                <div class="movie-footer">
+                  <span class="rating-tag">{{ movie.rating }}</span>
+                  <a href="{{ url_for('movies', movie_id=movie.id) }}" class="btn btn-primary btn-sm">Book Seats</a>
+                </div>
+              </div>
+            </article>
+          {% endfor %}
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <p>© {{ current_year }} <strong class="brand-strong">TICK</strong> • 3D Movie Ticket Booking</p>
+      <div class="footer-links">
+        <a href="{{ url_for('movies') }}">Movies</a>
+        <a href="{{ url_for('theatre') }}">3D Hall</a>
+        <a href="{{ url_for('ticket') }}">Tickets</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="{{ url_for('static', filename='js/main.js') }}"></script>
+</body>
+</html>

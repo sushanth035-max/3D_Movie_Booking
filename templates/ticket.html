@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Your 3D Cinema Ticket — TICK</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel+Decorative:wght@700;900&family=Cinzel:wght@600;700;800;900&family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,500&family=Outfit:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}" />
+</head>
+<body>
+  <header class="navbar no-print">
+    <div class="container nav-inner">
+      <a href="{{ url_for('index') }}" class="brand">
+        <span class="brand-mark">3D</span>
+        <strong class="brand-strong">TICK</strong>
+      </a>
+      <button class="nav-toggle" type="button" aria-label="Toggle Menu" data-nav-toggle>☰</button>
+      <nav class="nav-links" data-nav-menu>
+        <a href="{{ url_for('index') }}">Home</a>
+        <a href="{{ url_for('movies') }}">Movies</a>
+        <a href="{{ url_for('ticket') }}" class="active">My Tickets</a>
+      </nav>
+      <div class="nav-actions">
+        {% if current_user %}
+          <span class="user-pill">{{ current_user.full_name }}</span>
+          <a href="{{ url_for('logout') }}" class="btn btn-ghost btn-sm">Sign Out</a>
+        {% else %}
+          <a href="{{ url_for('login') }}" class="btn btn-ghost btn-sm">Sign In</a>
+        {% endif %}
+      </div>
+    </div>
+  </header>
+
+  <main class="section">
+    <div class="container">
+      {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+          <div class="flash-stack no-print">
+            {% for category, msg in messages %}
+              <div class="flash flash-{{ category }}">{{ msg }}</div>
+            {% endfor %}
+          </div>
+        {% endif %}
+      {% endwith %}
+
+      {% if booking %}
+        <div class="page-header no-print">
+          <div>
+            <span class="eyebrow">Booking Confirmed</span>
+            <h1>Booked Ticket</h1>
+            <p class="muted">Show this booked ticket at the theatre entrance. Your selected seats are confirmed and reserved.</p>
+          </div>
+          <div class="ticket-actions">
+            <button type="button" onclick="window.print()" class="btn btn-outline btn-sm">Print Ticket</button>
+            <a href="{{ url_for('movies') }}" class="btn btn-primary btn-sm">Book Another Movie</a>
+          </div>
+        </div>
+
+        <article class="ticket-pass" style="--accent: {{ booking.accent_color }};">
+          <div class="ticket-left">
+            <div class="ticket-poster">
+              <img src="{{ booking.poster_url }}" alt="{{ booking.movie_title }}" />
+            </div>
+            <div class="ticket-details">
+              <div class="badge-row">
+                <span class="badge">{{ booking.movie_format }}</span>
+                <span class="rating-tag">{{ booking.rating }}</span>
+                <span class="status-confirmed">{{ booking.payment_status }}</span>
+              </div>
+              <h2>{{ booking.movie_title }}</h2>
+              <p class="muted">{{ booking.theatre_name }} • {{ booking.screen_name }}</p>
+              <p class="muted">{{ booking.location }}</p>
+
+              <div class="ticket-meta-grid">
+                <div>
+                  <span class="meta-label">DATE</span>
+                  <strong class="mono">{{ booking.show_date }}</strong>
+                </div>
+                <div>
+                  <span class="meta-label">SHOWTIME</span>
+                  <strong class="mono">{{ booking.show_time }}</strong>
+                </div>
+                <div>
+                  <span class="meta-label">TICKET HOLDER</span>
+                  <strong>{{ booking.customer_name }}</strong>
+                </div>
+                <div>
+                  <span class="meta-label">TOTAL PAID ({{ booking.payment_method }})</span>
+                  <strong>₹{{ "%.2f"|format(booking.total_amount) }}</strong>
+                </div>
+              </div>
+
+              <div class="ticket-seats-wrap">
+                <span class="meta-label">SEAT KEYS ({{ booking.seat_count }})</span>
+                <div class="ticket-seat-chips">
+                  {% for seat_key in parsed_seats %}
+                    <span class="seat-chip mono">{{ seat_key }}</span>
+                  {% endfor %}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="ticket-divider"></div>
+
+          <div class="ticket-right">
+            <span class="meta-label">SCAN AT ENTRY</span>
+            <canvas id="ticket-qr" width="152" height="152" data-qr-text="{{ booking.booking_code }}|{{ booking.seats_csv }}|{{ booking.show_date }}"></canvas>
+            <strong class="booking-code mono">{{ booking.booking_code }}</strong>
+            <span class="muted">Admit {{ booking.seat_count }} Guest(s)</span>
+          </div>
+        </article>
+      {% else %}
+        <div class="empty-state">
+          <h2>No Active Ticket Selected</h2>
+          <p class="muted">Book a movie showtime in the 3D auditorium to generate your booked ticket.</p>
+          <a href="{{ url_for('movies') }}" class="btn btn-primary">Browse Movies</a>
+        </div>
+      {% endif %}
+
+      {% if user_bookings %}
+        <section class="history-section no-print">
+          <h3>Your Booking History</h3>
+          <div class="history-grid">
+            {% for item in user_bookings %}
+              <a href="{{ url_for('ticket', booking_code=item.booking_code) }}" class="history-card">
+                <div class="history-top">
+                  <strong class="mono">{{ item.booking_code }}</strong>
+                  <span class="badge">{{ item.movie_format }}</span>
+                </div>
+                <h4>{{ item.movie_title }}</h4>
+                <p class="muted">{{ item.theatre_name }} • {{ item.show_date }} {{ item.show_time }}</p>
+                <div class="history-bottom">
+                  <span class="mono">{{ item.seat_count }} seat(s)</span>
+                  <strong>₹{{ "%.2f"|format(item.total_amount) }}</strong>
+                </div>
+              </a>
+            {% endfor %}
+          </div>
+        </section>
+      {% endif %}
+    </div>
+  </main>
+
+  <script src="{{ url_for('static', filename='js/main.js') }}"></script>
+</body>
+</html>
