@@ -248,7 +248,7 @@ The source snapshot initializes and seeds its SQLite database when the Flask app
 
 ## Current demo status
 
-- The deployed website is reachable at `http://54.252.211.34`.
+- The deployed website is reachable at `http://54.252.211.34/`.
 - The EC2 app and Nginx health checks returned OK during the deployment check.
 - The deployed DynamoDB catalog contains six tables.
 - The SNS booking-notification topic has a confirmed email subscription.
